@@ -642,6 +642,7 @@ def analyze_coin(
     from tradingview_mcp.core.services.indicators import (
         extract_extended_indicators,
         analyze_timeframe_context,
+        compute_overall_sentiment,
         compute_stock_score,
         compute_trade_setup,
         compute_trade_quality,
@@ -753,14 +754,25 @@ def analyze_coin(
             "market_structure": extended["market_structure"],
             **({"vwap": extended["vwap"]} if "vwap" in extended else {}),
             "market_sentiment": {
-                "overall_rating": metrics["rating"],
-                "buy_sell_signal": metrics["signal"],
+                # Transparent 4-vote composite (see compute_overall_sentiment);
+                # replaces the old BB-position-only score that masqueraded as
+                # an overall rating. Field shape is compatible (-3..3 integer,
+                # STRONG_BUY..STRONG_SELL) but SEMANTICS CHANGED: ±3 now needs
+                # ≥3 aligned votes instead of a single BB breakout, so
+                # consumers keying on ±3 (tv-signal-push STRONG alerts) fire
+                # less often — deliberately.
+                **compute_overall_sentiment(indicators),
+                "tradingview_official": extended["tv_recommendation"],
                 "volatility": (
                     "High" if metrics["bbw"] and metrics["bbw"] > 0.05
                     else "Medium" if metrics["bbw"] and metrics["bbw"] > 0.02
                     else "Low"
                 ),
-                "momentum": "Bullish" if metrics["change"] > 0 else "Bearish",
+                # Sign of the scanner's change% for the current bar only.
+                # Renamed from "momentum" — that name collided with the RSI
+                # momentum vote in rating_breakdown while meaning something
+                # else entirely.
+                "change_direction": "Bullish" if metrics["change"] > 0 else "Bearish",
             },
             **trade_data,
         }

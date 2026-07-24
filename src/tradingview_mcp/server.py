@@ -639,12 +639,14 @@ async def combined_analysis(symbol: str, exchange: str = "NASDAQ", timeframe: st
         asyncio.to_thread(fetch_news_summary, symbol, cat, 5),
     )
 
-    tech_momentum = tech.get("market_sentiment", {}).get("momentum", "") if isinstance(tech, dict) else ""
-    tech_bullish = tech_momentum == "Bullish"
+    tech_signal = tech.get("market_sentiment", {}).get("buy_sell_signal", "N/A") if isinstance(tech, dict) else "N/A"
+    # Direction must come from the same composite signal we display below —
+    # deriving it from the single-bar change sign let one green bar in a
+    # downtrend produce "Technical STRONG_SELL confirmed by Positive news".
+    tech_bullish = tech_signal in ("BUY", "STRONG_BUY")
     sent_bullish = sentiment.get("sentiment_score", 0) > 0.1
     signals_agree = tech_bullish == sent_bullish
     confidence = "HIGH" if signals_agree else "MIXED"
-    tech_signal = tech.get("market_sentiment", {}).get("buy_sell_signal", "N/A") if isinstance(tech, dict) else "N/A"
 
     return {
         "symbol": symbol,

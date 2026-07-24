@@ -62,6 +62,96 @@ def compute_metrics(indicators: Dict) -> Optional[Dict]:
         return None
 
 
+def compute_overall_sentiment(indicators: Dict) -> Dict:
+    """Transparent overall rating for analyze_coin's market_sentiment.
+
+    Four documented votes, each -1 / 0 / +1:
+      trend        — close vs EMA20 vs EMA50 stack
+      momentum     — RSI14 (>60 bullish, <40 bearish)
+      macd         — MACD line vs signal line
+      bb_position  — close vs Bollinger middle band (SMA20)
+
+    overall_rating = sum of votes clamped to [-3, 3]; a missing input votes 0
+    and says so in its reason. Every vote is returned in rating_breakdown so
+    the number is auditable — unlike the old rating, which was Bollinger-band
+    position alone presented as an "overall" score.
+    """
+    close = indicators.get("close")
+    ema20 = indicators.get("EMA20")
+    ema50 = indicators.get("EMA50")
+    rsi = indicators.get("RSI")
+    macd_line = indicators.get("MACD.macd")
+    macd_signal = indicators.get("MACD.signal")
+    bb_middle = indicators.get("SMA20")
+
+    breakdown: Dict[str, Dict] = {}
+
+    if close is not None and ema20 is not None and ema50 is not None:
+        if close > ema20 > ema50:
+            breakdown["trend"] = {"vote": 1, "reason": "close > EMA20 > EMA50 (bullish stack)"}
+        elif close < ema20 < ema50:
+            breakdown["trend"] = {"vote": -1, "reason": "close < EMA20 < EMA50 (bearish stack)"}
+        else:
+            breakdown["trend"] = {"vote": 0, "reason": "EMAs entangled (no clean stack)"}
+    else:
+        breakdown["trend"] = {"vote": 0, "reason": "EMA20/EMA50 unavailable"}
+
+    if rsi is not None:
+        if rsi > 60:
+            breakdown["momentum"] = {"vote": 1, "reason": f"RSI {round(rsi, 1)} > 60 (bullish)"}
+        elif rsi < 40:
+            breakdown["momentum"] = {"vote": -1, "reason": f"RSI {round(rsi, 1)} < 40 (bearish)"}
+        else:
+            breakdown["momentum"] = {"vote": 0, "reason": f"RSI {round(rsi, 1)} neutral (40-60)"}
+    else:
+        breakdown["momentum"] = {"vote": 0, "reason": "RSI unavailable"}
+
+    if macd_line is not None and macd_signal is not None:
+        if macd_line > macd_signal:
+            breakdown["macd"] = {"vote": 1, "reason": "MACD line above signal"}
+        elif macd_line < macd_signal:
+            breakdown["macd"] = {"vote": -1, "reason": "MACD line below signal"}
+        else:
+            breakdown["macd"] = {"vote": 0, "reason": "MACD line equals signal"}
+    else:
+        breakdown["macd"] = {"vote": 0, "reason": "MACD unavailable"}
+
+    if close is not None and bb_middle is not None:
+        if close > bb_middle:
+            breakdown["bb_position"] = {"vote": 1, "reason": "close above BB middle (SMA20)"}
+        elif close < bb_middle:
+            breakdown["bb_position"] = {"vote": -1, "reason": "close below BB middle (SMA20)"}
+        else:
+            breakdown["bb_position"] = {"vote": 0, "reason": "close at BB middle"}
+    else:
+        breakdown["bb_position"] = {"vote": 0, "reason": "BB middle (SMA20) unavailable"}
+
+    total = sum(v["vote"] for v in breakdown.values())
+    rating = max(-3, min(3, total))
+
+    if rating >= 3:
+        signal = "STRONG_BUY"
+    elif rating == 2:
+        signal = "BUY"
+    elif rating <= -3:
+        signal = "STRONG_SELL"
+    elif rating == -2:
+        signal = "SELL"
+    else:
+        signal = "NEUTRAL"
+
+    return {
+        "overall_rating": rating,
+        "buy_sell_signal": signal,
+        "rating_breakdown": breakdown,
+        "method": (
+            "sum of 4 transparent votes (trend EMA20/50, momentum RSI14, "
+            "MACD line vs signal, close vs BB middle), each -1/0/+1, "
+            "clamped to [-3, 3]"
+        ),
+    }
+
+
 def _safe_round(value, decimals: int = 4):
     """Round a value safely, returning None if the value is None or invalid."""
     if value is None:
@@ -103,14 +193,23 @@ def extract_extended_indicators(indicators: Dict) -> Dict:
     }
 
     # --- OBV (On Balance Volume) ---
-    obv_direction = None
+    # True OBV is a cumulative running total over a volume *series*. The
+    # scanner payload is a single-bar snapshot, so an honest OBV value cannot
+    # be computed here — say so instead of dressing up the current bar as one.
+    candle_flow = None
     if volume is not None and open_price and close:
-        obv_direction = "accumulation" if close > open_price else "distribution" if close < open_price else "neutral"
+        candle_flow = "accumulation" if close > open_price else "distribution" if close < open_price else "neutral"
 
     obv = {
+        "value": None,
+        "available": False,
         "current_volume": _safe_round(volume, 0),
-        "direction": obv_direction,
-        "note": "OBV direction inferred from current candle (close vs open)",
+        "candle_flow": candle_flow,
+        "note": (
+            "True OBV requires a cumulative volume series; the scanner snapshot "
+            "only covers the current bar. 'candle_flow' describes this bar only "
+            "(close vs open) and is NOT an OBV reading."
+        ),
     }
 
     # --- SMA (Simple Moving Average) ---
